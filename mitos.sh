@@ -2,15 +2,12 @@
 
 dir=$(pwd)
 #sample=$(ls novoplasty/* | sed 's/novoplasty\///')
-sample=$(ls novoplasty/*.fasta | sed 's/novoplasty\///')
-
-if [ ! -f gene_order.txt ]; then
-    curl -L -O https://raw.githubusercontent.com/richjones327/WLU-Genetics/refs/heads/main/gene_order.txt
-fi
+sample=$1
+refseq="~/Desktop/refseq89m/"
 
 source ~/miniconda3/etc/profile.d/conda.sh
 
-conda create -n mitos "mitos>2" seqtk -y -q
+#conda create -n mitos "mitos>2" seqtk -y -q
 
 mitos=$(find ~/miniconda3/envs/mitos -name "runmitos.py")
 
@@ -18,6 +15,8 @@ if [[ "$sample" == *"circ"* ]]; then
     name=$(basename $sample .fasta | sed 's/_circ//')
 elif [[ "$sample" == *"linear"* ]]; then
     name=$(basename $sample .fasta | sed 's/_linear//')
+else
+    name=$(basename $sample .fasta)
 fi
 
 if [[ "$OSTYPE" == "darwin"* ]]; then
@@ -26,7 +25,7 @@ else
     SED_INPLACE=(sed -i)
 fi 
 
-"${SED_INPLACE[@]}" 's/\*/N/g' $dir/novoplasty/$sample
+"${SED_INPLACE[@]}" 's/\*/N/g' $sample
 
 if [ -d $dir/mitos/$name ]; then
     rm -r $dir/mitos/$name  
@@ -40,15 +39,19 @@ if [ ! -f mitos/$name/"$name"_reorder.fasta ]; then
     echo '## Running MITOS. This will take a few minutes ##'
     if [[ "$OSTYPE" == "darwin"* ]]; then
         if [[ "$sample" == *"circ"* ]]; then
-            $mitos -i novoplasty/$sample -c 5 -o $dir/mitos/$name -R $dir/refseq89m/ -r $dir/refseq89m --noplots
+            $mitos -i $sample -c 5 -o $dir/mitos/$name -R ~/Desktop/refseq89m -r ~/Desktop/refseq89m --noplots
         elif [[ "$sample" == *"linear"* ]]; then    
-            $mitos -i novoplasty/$sample -c 5 -o $dir/mitos/$name -R $dir/refseq89m/ -r $dir/refseq89m --noplots --linear
+            $mitos -i $sample -c 5 -o $dir/mitos/$name -R ~/Desktop/refseq89m -r ~/Desktop/refseq89m --noplots --linear
+        else
+            $mitos -i $sample -c 5 -o $dir/mitos/$name -R ~/Desktop/refseq89m -r ~/Desktop/refseq89m --noplots
         fi
     else
         if [[ "$sample" == *"circ"* ]]; then
-            python $mitos -i novoplasty/$sample -c 5 -o $dir/mitos/$name -R $dir/refseq89m/ -r $dir/refseq89m --noplots
+            python $mitos -i $sample -c 5 -o $dir/mitos/$name -R ~/Desktop/refseq89m -r ~/Desktop/refseq89m --noplots
         elif [[ "$sample" == *"linear"* ]]; then    
-            python $mitos -i novoplasty/$sample -c 5 -o $dir/mitos/$name -R $dir/refseq89m/ -r $dir/refseq89m --noplots --linear
+            python $mitos -i $sample -c 5 -o $dir/mitos/$name -R ~/Desktop/refseq89m -r ~/Desktop/refseq89m --noplots --linear
+        else
+            python $mitos -i $sample -c 5 -o $dir/mitos/$name -R ~/Desktop/refseq89m -r ~/Desktop/refseq89m --noplots
         fi
     fi
 fi
@@ -65,6 +68,7 @@ cd $dir/mitos/$name/
 
 #cat result.fas | awk '{if(NR==1) {print $0} else {if($0 ~ /^>/) {print "\n"$0} else {printf $0}}}' > $name.fasta
 cat result.fas > $name.fasta
+"${SED_INPLACE[@]}" -E "s/>.{1,}; />/" $name.fasta
 "${SED_INPLACE[@]}" -E "s/Contig[0-9]; [0-9]{1,}-[0-9]{1,}; [-+]; //g" $name.fasta
 "${SED_INPLACE[@]}" 's/rrnL/16S/' $name.fasta
 "${SED_INPLACE[@]}" 's/rrnS/12S/' $name.fasta

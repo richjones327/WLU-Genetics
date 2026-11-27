@@ -4,9 +4,19 @@ source ~/miniconda3/etc/profile.d/conda.sh
 
 export OS=$(echo "$OSTYPE")
 export dir=$(pwd)
+export cores=$1
+processors=$(nproc)
+
+cores=$1
+if [[ "$cores" == "" ]]; then
+	cores=$((processors - 1))
+fi
+export cores
 
 user=$(whoami)
 echo -e "\n## Hello $user ##"
+
+echo -e "\n## Using $cores cores ##"
 
 if [[ "$OSTYPE" == "darwin"* ]]; then
     SED_INPLACE=(sed -i '')
@@ -24,9 +34,9 @@ if [ ! -f $dir/probes.fasta ]; then
 fi
 
 #echo "## Hello $user, installing packages LASTZ, MAFFT, and Parallel ##"
-conda create -n bootleg lastz mafft parallel trimal aliview seqtk samtools -y -q
-conda create -n amas amas -y -q
-conda create -n iqtree iqtree figtree -y -q
+#conda create -n bootleg lastz mafft parallel trimal aliview seqtk samtools -y -q
+#conda create -n amas amas -y -q
+#conda create -n iqtree iqtree figtree -y -q
 
 
 conda activate bootleg
@@ -40,14 +50,19 @@ if [ ! -d $dir/03_exploded-fastas/ ]; then
 fi
 
 cd 01_contigs/
-rm *broken*
 
-echo "## Generating assembly statistics ##"
+rm *split*
 
-echo "sample,contig_number,avg_length,median_length,max_length,min_length" > ../contig_stats.csv
+echo -e "\n## Generating assembly statistics ##\n"
+
+if [ ! -f ../contig_stats.csv ]; then
+	echo "sample,contig_number,avg_length,median_length,max_length,min_length" > ../contig_stats.csv
+fi
+
 contig_statistics() {
     local sample="$1"
 	sample=$(basename $1 .fasta)
+	if ! grep -q "$sample" $dir/contig_stats.csv; then
 	contigs_num=$(grep -c '>' $sample.fasta)
     contigs=$(grep '>' $sample.fasta)
 	sum=0
@@ -62,18 +77,19 @@ contig_statistics() {
 	median=$(tail -n +2 $sample-list.txt | sort -t, -hk2 | tail -n $fifty | head -n 1 | awk -F, '{print $2}')
 	rm $sample-list.txt
 	echo "$sample,$contigs_num,$average,$median,$max,$min" >> ../contig_stats.csv
+	fi
 }
 
 export -f contig_statistics
 
-parallel --bar contig_statistics ::: *.fasta
+parallel --bar -j $cores contig_statistics ::: *.fasta
 
 echo -e "\n## Matching and extracting UCE loci ##\n"
 
 match_probes() {
 local sample="$1"
 sample=$(basename $1 .fasta)
-if [ ! -f $dir/03_exploded-fastas/$sample.fasta ]; then
+if [ ! -f $dir/02_uce-matches/"$sample"-all.csv ]; then
 lastz $sample.fasta[multiple] \
 	../probes.fasta \
 	--identity=80 \
@@ -91,6 +107,7 @@ lastz $sample.fasta[multiple] \
 	--gappedthresh=3000 \
 	--noentropy \
 	--format=general:name2,name1,score,identity,coverage,strand1,strand2,start1,end1 | sed -e 's/\t/,/g' -e 's/_length_/,/g' -e 's/_cov_/,/g' | sed -E 's/(uce-[0-9]{1,})_(p[0-9]{1,})/\1,\2/g' > $dir/02_uce-matches/$sample-all.csv
+fi
 
 local SED_INPLACE
 if [[ "$OSTYPE" == "darwin"* ]]; then
@@ -99,6 +116,7 @@ else
     SED_INPLACE=(sed -i)
 fi
 
+if [ ! -f $dir/03_exploded-fastas/$sample.fasta ]; then
 "${SED_INPLACE[@]}" "/name2/d" $dir/02_uce-matches/"$sample-all.csv"
 if [[ "$OSTYPE" == "darwin"* ]]; then
 	"${SED_INPLACE[@]}" '1c\
@@ -113,11 +131,12 @@ locus_matches=$(awk -F, '{print $1}' $dir/02_uce-matches/"$sample-all.csv" | sed
 contig_matches=$(awk -F, '{print $3}' $dir/02_uce-matches/"$sample-all.csv" | sed -E '/Contig/d' | sort -h | uniq)
 
 while IFS= read -r node; do
-	grep "$node," $dir/02_uce-matches/"$sample-all.csv" >> "$sample"-split.csv
+	grep "$node," $dir/02_uce-matches/"$sample-all.csv" | head -n 1 >> "$sample"-split.csv
 done <<< "$contig_matches"
 
 samtools faidx $sample.fasta
 
+> $dir/03_exploded-fastas/"$sample".fasta
 while IFS=, read -r locus part node length coverage score id pctid probe_cov pctcov targorient queryorient start end; do
 	if [[ "$length" -ge 2120 ]]; then
 		if [[ "$start" -le 1000 ]]; then
@@ -129,8 +148,8 @@ while IFS=, read -r locus part node length coverage score id pctid probe_cov pct
 		if [[ "$end_pos" -gt "$length" ]]; then
 			end_pos=$length
 		fi
-		get=$(echo "$node_length_$length_$coverage")
-		samtools faidx $sample.fasta $get:$start_pos-$end_pos > "$sample"_broken.fasta
+		get=$(echo "${node}_length_${length}_cov_${coverage}")
+		samtools faidx $sample.fasta "$get":"$start_pos"-"$end_pos" | sed "s/${get}:${start_pos}-${end_pos}/$sample \|$locus/" >> $dir/03_exploded-fastas/"$sample".fasta
 	fi
 done < "$sample"-split.csv
 
@@ -138,7 +157,7 @@ rm $sample.fasta.fai
 rm "$sample"-split.csv
 
 echo "Locus,Contig,ContigLength,ContigCov,Score,ID,PctID,Probe_Coverage,PctCov" > $dir/02_uce-matches/"$sample.csv"
-echo -e "## Loci removed for matching multiple contigs ##" >> $dir/02_uce-matches/"$sample.txt"
+echo -e "## Loci removed for matching multiple contigs ##" > $dir/02_uce-matches/"$sample.txt"
 while IFS= read -r locus; do
 	count=$(grep "$locus," $dir/02_uce-matches/"$sample-all.csv" | awk -F, '{print $1,$3}' | sort | uniq | wc -l)
 	if [[ "$count" -ge "2" ]]; then
@@ -161,43 +180,34 @@ done <<< "$contig_matches"
 cat $dir/01_contigs/$sample.fasta | awk '{if(NR==1) {print $0} else {if($0 ~ /^>/) {print "\n"$0} else {printf $0}}}' > $dir/02_uce-matches/$sample.fasta
 
 good_hits=$(tail -n +2 $dir/02_uce-matches/"$sample.csv" | awk -F, '{print $1}')
-> $dir/03_exploded-fastas/$sample.fasta
-
-while IFS= read -r match; do
-	contig=$(grep "$match," $dir/02_uce-matches/"$sample.csv" | head -n 1 | awk -F, '{print $2}')
-	echo ">$sample |$match" >> $dir/03_exploded-fastas/$sample.fasta
-	grep -A1 "$contig\_" $dir/02_uce-matches/"$sample.fasta" | sed -E "/$contig/d" >> $dir/03_exploded-fastas/$sample.fasta
+while IFS=, read -r locus; do
+	if ! grep -q "$locus$" $dir/03_exploded-fastas/$sample.fasta; then
+		contig=$(grep "$locus," $dir/02_uce-matches/"$sample.csv" | head -n 1 | awk -F, '{print $2}')
+#		echo ">$sample |$locus" >> $dir/03_exploded-fastas/$sample.fasta
+		echo ">$locus" >> $dir/03_exploded-fastas/$sample.fasta
+		grep -A1 "$contig\_" $dir/02_uce-matches/"$sample.fasta" | sed -E "/$contig/d" >> $dir/03_exploded-fastas/$sample.fasta
+	fi
 done <<< "$good_hits"
 
 rm $dir/02_uce-matches/$sample.fasta
+
 fi
+
 }
 
 export -f match_probes
 
-parallel --bar -j 2 match_probes ::: *.fasta
+parallel --bar -j $cores match_probes ::: *.fasta
 
-echo "## Parsing UCE loci ##"
 cd $dir
 
-if [ -d 04_loci ]; then
-	rm -r 04_loci
-fi
-
-mkdir 04_loci
-
-loci=$(grep -hoE 'uce-[0-9]{1,}' $dir/03_exploded-fastas/*)
-
-while IFS= read -r locus; do
-	grep -h -A1 "$locus$" 03_exploded-fastas/* | awk '$0 != "--"' > 04_loci/"$locus.fasta"
-done <<< "$loci"
-
-echo "## Generating UCE statistics ##"
-echo "sample,uce_loci,avg_length,median_length,max_length,min_length,uces_removed,contigs_removed"> uce_stats.csv
+echo -e "\n## Generating UCE statistics ##\n"
+echo "sample,uce_loci,avg_length,median_length,max_length,min_length,uces_removed,contigs_removed" > uce_stats.csv
 
 uce_statistics() {
     local sample="$1"
 	sample=$(basename $1 .fasta)
+	if ! grep -q "$sample" uce_stats.csv; then
 	uce_loci=$(grep -c '>' 03_exploded-fastas/$sample.fasta)
 	contigs_removed=$(grep -c "Removed NODE" 02_uce-matches/$sample.txt)
 	uces_removed=$(grep -c 'Removed uce' 02_uce-matches/$sample.txt)
@@ -213,13 +223,62 @@ uce_statistics() {
 	min=$(tail -n +2 $sample-list.txt | sort -t, -hk2 | head -n 1 | awk -F, '{print $2}')
 	fifty=$((uce_loci / 2))
 	median=$(tail -n +2 $sample-list.txt | sort -t, -hk2 | tail -n $fifty | head -n 1 | awk -F, '{print $2}')
-	rm $sample-list.txt
-	echo "$sample,$uce_loci,$average,$median,$max,$min,$uces_removed,$contigs_removed" >> uce_stats.csv
+	mv $sample-loci-length.txt $dir/
+	echo "$sample,$uce_loci,$average,$median,$max,$min,$uces_removed,$contigs_removed" >> uce_stats_unsorted.csv
+	fi
 }
 
 export -f uce_statistics
 
-parallel --bar uce_statistics ::: 03_exploded-fastas/*
+parallel --bar -j $cores uce_statistics ::: 03_exploded-fastas/*
+
+cat uce_stats_unsorted.csv | sort -t, -k1 >> uce_stats.csv
+rm uce_stats_unsorted.csv
+
+echo -e "\n## Parsing UCE loci ##\n"
+cd $dir
+
+if [ -d 04_loci ]; then
+	rm -rf 04_loci
+fi
+
+mkdir 04_loci
+
+cd 03_exploded-fastas/
+for i in *.fasta; do
+	count=$(grep -c '>' $i)
+	if [[ "$count" -le 19 ]]; then
+		rm $i
+	fi
+done
+
+cd $dir
+
+loci=$(grep -hoE 'uce-[0-9]{1,}' $dir/03_exploded-fastas/* | sort | uniq)
+
+#grep -hoE 'uce-[0-9]{1,}' $dir/03_exploded-fastas/* | sort | uniq > loci.txt
+#export loci
+
+parse() {
+local locus=$1
+
+#while IFS= read -r locus; do
+	echo "$locus" > $locus.txt
+	for i in 03_exploded-fastas/*.fasta; do
+		name=$(basename $i .fasta)
+		seqtk subseq $i $locus.txt | sed "s/$locus/$name |$locus/" >> 04_loci/$locus.fasta
+	done
+#done < "loci.txt"
+
+rm $locus.txt
+
+#grep -h -E -A1 "$locus$" 03_exploded-fastas/* | awk '$0 != "--"' > 04_loci/"$locus.fasta"
+
+}
+
+export -f parse
+
+parallel --bar -j $cores parse ::: $loci
 
 exit 0
 
@@ -229,7 +288,6 @@ for fasta in *.fasta; do
 	locus_count=$(grep -c '>' $fasta)
 	if [ "$locus_count" -le 2 ]; then
 		rm $fasta
-#		echo "!! Removing $fasta for having too few sequences !!"
 	fi
 done
 
@@ -245,7 +303,7 @@ mafft \
 	--adjustdirection \
 	--maxiterate 1000 \
 	--quiet \
-	--thread 6 \
+	--thread 4 \
 	--localpair $align.fasta > 01_aligned/$align.fasta
 
 local SED_INPLACE
@@ -264,9 +322,11 @@ trimal -in 01_aligned/$align.fasta \
 
 export -f align_trim
 
-parallel --bar -j 2 align_trim ::: *.fasta
+cores_half=$((cores / 4))
+export cores_half
+parallel --bar -j $cores_half align_trim ::: *.fasta
 
-echo "## Creating 75% occupancy matrices ##"
+echo -e "\n## Creating 75% occupancy matrices ##\n"
 
 cd 02_trimal
 
@@ -289,11 +349,11 @@ cd ../03_75p_occupancy
 
 conda activate amas
 
-if [ -f rm $dir/concatenated.fasta ]; then
+if [ -f $dir/concatenated.fasta ]; then
 	rm $dir/concatenated.fasta
 fi
 
-fi [ -f partitions.nex ]; then
+if [ -f $dir/partitions.nex ]; then
 	rm $dir/partitions.nex
 fi
 
@@ -306,3 +366,7 @@ cat partitions.txt | sed -E 's/p[0-9]{1,}\_/DNA, /g' >> partitions.nex
 echo "end;" >> partitions.nex
 rm partitions.txt
 echo -e "\n## All done for now, goodbye $user ##\n"
+
+conda activate iqtree
+
+iqtree -s concatenated.fasta -p partitions.nex -B 1000 -T 2 -m MFP

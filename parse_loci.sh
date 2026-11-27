@@ -31,7 +31,7 @@ echo "## Starting alignments ##"
 
 for i in 01_loci/*.fasta; do
     locus=$(basename $i .fasta)
-    mafft --adjustdirection --auto --quiet --maxiterate 1000 $i > 02_aligned/$locus.fasta
+    mafft --adjustdirection --auto --quiet --maxiterate 1000 --thread 4 $i > 02_aligned/$locus.fasta
 done
 
 if [[ "$OSTYPE" == "darwin"* ]]; then
@@ -41,6 +41,29 @@ else
 fi
 
 "${SED_INPLACE[@]}" 's/_R_//' 02_aligned/*
+
+
+mkdir -p 03_iqtree/01_cox1
+mkdir -p 03_iqtree/02_mitochondrial
+
+cd 03_iqtree/01_cox1
+
+conda activate iqtree
+
+#iqtree -s ../../02_aligned/cox1.fasta -m MFP -B 1000 --prefix cox1
+
+cd ../02_mitochondrial
+
+conda activate amas
+
+AMAS.py concat -i ../../02_aligned/*.fasta -f fasta -d dna
+
+echo "begin sets;" > partitions.nex
+cat partitions.txt | sed -E 's/p[0-9]{1,}\_/DNA, /g' >> partitions.nex
+echo "end;" >> partitions.nex
+
+conda activate iqtree
+iqtree -s concatenated.out -p partitions.nex -m MFP -B 1000 --prefix mitochondrial -T AUTO
 
 user=$(whoami)
 echo "## All done, goodbye $user ##"
